@@ -1,24 +1,38 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useTranslation } from 'react-i18next'
+import { Banknote, Check, Home, Minus, PackagePlus, PencilLine, ReceiptText, Trash2, TriangleAlert } from 'lucide-react'
 import { db, type Expense } from '../lib/db'
-import { addExpense, setOpeningCash, voidSale } from '../lib/actions'
-import { dayKey, peso, startOfDay, toCentavos, toPesoString } from '../lib/money'
+import { addExpense, setCountedCash, setOpeningCash } from '../lib/actions'
+import { buttonClass } from '../lib/buttonClass'
+import { dayKey, peso, toCentavos, toPesoString } from '../lib/money'
+import { PAYMENT_METHODS } from '../lib/order'
+import { fmtQty } from '../lib/qty'
 import { useSettings } from '../lib/settings'
-import { profitSummary } from '../lib/profit'
-import { AmountDisplay, AmountPad, Button, Modal, Page, PinGate, inputClass } from '../components/ui'
+import { salesOverTime, summarize } from '../lib/summary'
+import { useToday } from '../lib/useToday'
+import { BarChart, RankList } from '../components/BarChart'
+import { AmountDisplay, AmountPad, Badge, Button, Card, Choice, Field, Modal, Notice, Page, PinGate, inputClass } from '../components/ui'
 import { useToast } from '../lib/toast'
 
 const DAY = 86_400_000
-type Period = 'today' | 'yesterday' | 'week' | 'month'
+type Period = 'today' | 'yesterday' | 'week' | 'month' | 'custom'
 
-function range(p: Period): [number, number] {
-  const today = startOfDay()
+const fromKey = (key: string) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d) }
+
+function range(p: Period, today: number, custom: [string, string]): [number, number] {
   switch (p) {
-    case 'today': return [today, Infinity]
+    case 'today': return [today, today + DAY]
     case 'yesterday': return [today - DAY, today]
-    case 'week': return [today - 6 * DAY, Infinity]
-    case 'month': return [today - 29 * DAY, Infinity]
+    case 'week': return [today - 6 * DAY, today + DAY]
+    case 'month': return [today - 29 * DAY, today + DAY]
+    case 'custom': {
+      const [a, b] = [...custom].sort()
+      const end = fromKey(b)
+      end.setDate(end.getDate() + 1)
+      return [fromKey(a).getTime(), end.getTime()]
+    }
   }
 }
 
@@ -29,175 +43,187 @@ export default function Report() {
 
 function Stat({ label, value, tone = '' }: { label: string; value: string; tone?: string }) {
   return (
-    <div className="rounded-2xl bg-white p-3 shadow">
-      <div className="font-bold text-slate-600">{label}</div>
-      <div className={`text-3xl font-extrabold tabular-nums ${tone}`}>{value}</div>
+    <div className="rounded-xl border border-line bg-surface p-3">
+      <div className="text-muted">{label}</div>
+      <div className={`text-2xl font-bold ${tone}`}>{value}</div>
     </div>
   )
 }
 
 function ReportBody() {
   const { t } = useTranslation()
-  const { advanced } = useSettings()
-  const toast = useToast()
+  const { advanced, settings } = useSettings()
+  const today = useToday()
   const [period, setPeriod] = useState<Period>('today')
-  const [expenseType, setExpenseType] = useState<Expense['type'] | null>(null)
-  const [amount, setAmount] = useState('')
-  const [note, setNote] = useState('')
-  const [openingOpen, setOpeningOpen] = useState(false)
-  const [from, to] = range(period)
-  const singleDay = period === 'today' || period === 'yesterday' // opening cash is per day
-  const day = dayKey(from)
-
-  const data = useLiveQuery(async () => {
-    const all = await db.sales.where('createdAt').between(from, to, true, false).toArray()
-    const sales = all.filter((s) => !s.voided)
-    const payments = await db.utang.where('createdAt').between(from, to, true, false).filter((e) => e.type === 'payment').toArray()
-    const expenses = await db.expenses.where('createdAt').between(from, to, true, false).toArray()
-    const byMethod = { cash: 0, gcash: 0, utang: 0 }
-    const items = new Map<string, { name: string; qty: number; total: number }>()
-    for (const s of sales) {
-      byMethod[s.payment] += s.total
-      for (const i of s.items) {
-        const key = `${i.name} (${i.unitName})`
-        const row = items.get(key) ?? { name: key, qty: 0, total: 0 }
-        row.qty += i.qty
-        row.total += i.qty * i.price
-        items.set(key, row)
-      }
-    }
-    const spent = expenses.filter((e) => e.type === 'expense').reduce((s, e) => s + e.amount, 0)
-    const ownerTook = expenses.filter((e) => e.type === 'owner_take').reduce((s, e) => s + e.amount, 0)
-    const collected = payments.reduce((s, e) => s + e.amount, 0)
-    const opening = singleDay ? (await db.cashDays.where('date').equals(day).first())?.openingCash : undefined
-    return {
-      opening,
-      total: sales.reduce((s, x) => s + x.total, 0),
-      ...profitSummary(sales),
-      count: sales.length,
-      byMethod, collected, spent, ownerTook, expenses,
-      top: [...items.values()].sort((a, b) => b.total - a.total).slice(0, 10),
-      recent: all.sort((a, b) => b.createdAt - a.createdAt).slice(0, 50),
-    }
-  }, [from, to, singleDay, day])
+  const [custom, setCustom] = useState<[string, string]>(() => [dayKey(today - 6 * DAY), dayKey(today)])
+  const [from, to] = range(period, today, custom)
+  const data = useLiveQuery(() => summarize(from, to), [from, to])
 
   const periods: [Period, string][] = [['today', t('report.today')], ['yesterday', t('report.yesterday')], ['week', t('report.week')], ['month', t('report.month')]]
-
-  const saveExpense = async () => {
-    if (!expenseType) return
-    const e = await addExpense(expenseType, toCentavos(amount), note.trim())
-    setExpenseType(null)
-    toast(t('report.expenseSaved', { amount: peso(e.amount) }), () => db.expenses.delete(e.id))
-  }
+  if (advanced) periods.push(['custom', t('report.custom')])
+  const singleDay = to - from <= DAY
+  const points = data ? salesOverTime(data, from, to) : []
+  const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numeric' })
+  const bars = points.map((p) => singleDay
+    ? { value: p.value, label: time(p.at), long: time(p.at) }
+    : { value: p.value, label: new Date(p.at).toLocaleDateString([], { month: 'numeric', day: 'numeric' }), long: new Date(p.at).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) })
 
   return (
-    <Page title={t('nav.report')} wide>
-      <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {periods.map(([p, label]) => (
-          <button key={p} onClick={() => setPeriod(p)} className={`min-h-14 rounded-2xl border-2 font-bold ${period === p ? 'border-green-700 bg-green-700 text-white' : 'border-slate-300 bg-white'}`}>{label}</button>
-        ))}
+    <Page title={t('nav.report')} wide nav right={advanced && <Link to="/sales" className={buttonClass('secondary', '!px-4')}><ReceiptText className="size-5" aria-hidden /> {t('nav.sales')}</Link>}>
+      <div className={`mb-3 grid grid-cols-2 gap-2 ${advanced ? 'sm:grid-cols-5' : 'sm:grid-cols-4'}`}>
+        {periods.map(([p, label]) => <Choice key={p} on={period === p} onClick={() => setPeriod(p)} className={p === 'custom' ? 'max-sm:col-span-2' : ''}>{label}</Choice>)}
       </div>
+      {period === 'custom' && (
+        <div className="grid max-w-xl grid-cols-2 gap-2">
+          <Field label={t('report.from')}><input type="date" className={inputClass} max={dayKey(today)} value={custom[0]} onChange={(e) => e.target.value && setCustom([e.target.value, custom[1]])} /></Field>
+          <Field label={t('report.to')}><input type="date" className={inputClass} max={dayKey(today)} value={custom[1]} onChange={(e) => e.target.value && setCustom([custom[0], e.target.value])} /></Field>
+        </div>
+      )}
 
       {data && (
         <>
-          <div className="mb-3 grid grid-cols-2 gap-2 lg:grid-cols-3">
-            <Stat label={t('report.sales')} value={peso(data.total)} tone="text-green-700" />
+          <div className="mb-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
+            <Stat label={t('report.sales')} value={peso(data.total)} tone="text-brand-ink" />
             <Stat label={t('report.profit')} value={data.count > 0 && !data.known ? '—' : peso(data.profit - data.spent)} />
-            <Stat label={`💵 ${t('pay.cash')}`} value={peso(data.byMethod.cash)} />
-            <Stat label={`📱 ${t('pay.gcash')}`} value={peso(data.byMethod.gcash)} />
-            <Stat label={`📒 ${t('report.newUtang')}`} value={peso(data.byMethod.utang)} tone="text-red-700" />
-            <Stat label={t('report.utangCollected')} value={peso(data.collected)} tone="text-green-700" />
+            {PAYMENT_METHODS.filter((m) => m !== 'utang' && (m !== 'card' || advanced)).map((m) => <Stat key={m} label={t(`pay.${m}`)} value={peso(data.byMethod[m])} />)}
+            <Stat label={t('report.newUtang')} value={peso(data.byMethod.utang)} tone="text-danger-ink" />
+            <Stat label={t('report.utangCollected')} value={peso(data.collected)} />
+            {advanced && <Stat label={t('report.average')} value={peso(data.average)} />}
           </div>
-          <p className="mb-4 text-slate-600">{t('home.transactions', { count: data.count })}{data.spent > 0 && ` · ${t('report.profitNote')}`}</p>
-          {data.count > 0 && !data.known && <p className="-mt-2 mb-4 font-bold text-amber-800">{t('home.noCostYet')}</p>}
-          {data.known && data.noCostSales > 0 && <p className="-mt-2 mb-4 font-bold text-amber-800">{t('home.noCostNote', { amount: peso(data.noCostSales) })}</p>}
+          <p className="mb-3 text-muted">{[
+            t('home.transactions', { count: data.count }),
+            data.spent > 0 && t('report.profitNote'),
+            data.discounts > 0 && t('report.discounts', { amount: peso(data.discounts) }),
+            data.refunded > 0 && t('report.returned', { amount: peso(data.refunded) }),
+            (data.tax !== 0 || (settings.taxRate > 0 && data.count > 0)) && t('report.vat', { amount: peso(data.tax) }),
+            data.stockLoss > 0 && t('report.stockLoss', { amount: peso(data.stockLoss) }),
+          ].filter(Boolean).join('. ')}.</p>
+          {data.count > 0 && !data.known && <Notice tone="warn" icon={TriangleAlert} className="mb-3">{t('home.noCostYet')}</Notice>}
+          {data.known && data.noCostSales > 0 && <Notice tone="warn" icon={TriangleAlert} className="mb-3">{t('home.noCostNote', { amount: peso(data.noCostSales) })}</Notice>}
 
-          <div className="lg:grid lg:grid-cols-2 lg:items-start lg:gap-4">
-          {advanced && (
-            <section className="mb-4 rounded-2xl bg-white p-3 shadow">
-              <h2 className="mb-2 text-xl font-extrabold">{t('report.cashDrawer')}</h2>
-              {singleDay && (
-                <div className="mb-1 flex items-center justify-between gap-2 border-b pb-2">
-                  {data.opening === undefined ? (
-                    <Button variant="secondary" className="w-full" onClick={() => { setAmount(''); setOpeningOpen(true) }}>💵 {t('report.setOpening')}</Button>
-                  ) : (
-                    <>
-                      <span className="text-lg">{t('report.openingCash')}</span>
-                      <span className="flex items-center gap-2">
-                        <span className="text-lg tabular-nums">{peso(data.opening)}</span>
-                        <Button variant="ghost" onClick={() => { setAmount(toPesoString(data.opening ?? 0)); setOpeningOpen(true) }}>✏️ {t('report.changeOpening')}</Button>
-                      </span>
-                    </>
-                  )}
-                </div>
+          <div className="grid gap-3 lg:grid-cols-2 lg:items-start lg:gap-5">
+            <div className="grid gap-3 lg:gap-5">
+              {bars.some((b) => b.value > 0) && bars.length > 1 && (
+                <Card title={singleDay ? t('report.byHour') : t('report.byDay')}><BarChart title={singleDay ? t('report.byHour') : t('report.byDay')} bars={bars} /></Card>
               )}
-              <Row label={t('report.cashSales')} value={data.byMethod.cash} />
-              <Row label={t('report.utangCollected')} value={data.collected} />
-              <Row label={t('report.expenses')} value={-data.spent} />
-              <Row label={t('report.ownerTook')} value={-data.ownerTook} />
-              <div className="mt-2 flex justify-between border-t pt-2 text-xl font-extrabold">
-                <span>{data.opening === undefined ? t('report.expectedCash') : t('report.expectedInDrawer')}</span>
-                <span className="tabular-nums">{peso((data.opening ?? 0) + data.byMethod.cash + data.collected - data.spent - data.ownerTook)}</span>
-              </div>
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                <Button variant="secondary" onClick={() => { setAmount(''); setNote(''); setExpenseType('expense') }}>− {t('report.addExpense')}</Button>
-                <Button variant="secondary" onClick={() => { setAmount(''); setNote(''); setExpenseType('owner_take') }}>🏠 {t('report.ownerTook')}</Button>
-              </div>
-            </section>
-          )}
-
-          <div className={advanced ? '' : 'lg:col-span-2'}>
-          <h2 className="mb-2 text-xl font-extrabold">{t('report.topItems')}</h2>
-          <ul className="mb-4 divide-y rounded-2xl bg-white shadow">
-            {data.top.map((i) => (
-              <li key={i.name} className="flex justify-between p-3"><span><b>{i.qty}×</b> {i.name}</span><b className="tabular-nums">{peso(i.total)}</b></li>
-            ))}
-            {data.top.length === 0 && <li className="p-3 text-slate-600">{t('report.noSales')}</li>}
-          </ul>
+              {advanced && <CashDrawer data={data} day={singleDay ? dayKey(from) : undefined} />}
+            </div>
+            <div className="grid gap-3 lg:gap-5">
+              <Card title={t('report.topItems')}><RankList empty={t('report.noSales')} rows={data.byProduct.slice(0, 10).map((r) => ({ name: r.name, value: r.total, detail: `${fmtQty(r.qty)}×` }))} /></Card>
+              {advanced && data.byCategory.length > 1 && <Card title={t('report.byCategory')}><RankList empty={t('report.noSales')} rows={data.byCategory.slice(0, 10).map((r) => ({ name: r.name || t('report.noCategory'), value: r.total }))} /></Card>}
+              {data.byStaff.some((s) => s.name) && <Card title={t('report.byStaff')}><RankList empty={t('report.noSales')} rows={data.byStaff.map((s) => ({ name: `${s.name || t('staff.owner')} (${t('home.transactions', { count: s.count })})`, value: s.total }))} /></Card>}
+            </div>
           </div>
-          </div>
-
-          {advanced && (
-            <>
-              <h2 className="mb-2 text-xl font-extrabold">{t('report.recentSales')}</h2>
-              <ul className="divide-y rounded-2xl bg-white shadow">
-                {data.recent.map((s) => (
-                  <li key={s.id} className={`flex items-center gap-2 p-3 ${s.voided ? 'opacity-50' : ''}`}>
-                    <div className="min-w-0 flex-1">
-                      <div className="font-bold">{peso(s.total)} · {t(`pay.${s.payment}`)}{s.voided && ` · ${t('report.voided')}`}</div>
-                      <div className="text-sm text-slate-600">{new Date(s.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · {s.items.map((i) => `${i.qty}× ${i.name}`).join(', ')}</div>
-                    </div>
-                    {!s.voided && <Button variant="ghost" onClick={async () => { await voidSale(s.id); toast(t('report.saleVoided')) }}>↶ {t('report.void')}</Button>}
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
         </>
       )}
-
-      <Modal open={openingOpen} onClose={() => setOpeningOpen(false)} title={t('report.openingCash')}>
-        <p className="mb-3 text-lg">{t('report.openingHint')}</p>
-        <AmountDisplay value={amount} />
-        <AmountPad value={amount} onChange={setAmount} />
-        <Button className="mt-3 w-full text-xl" onClick={async () => {
-          const value = toCentavos(amount)
-          const before = await setOpeningCash(day, value)
-          setOpeningOpen(false)
-          toast(t('report.openingSaved', { amount: peso(value) }), () => { setOpeningCash(day, before) })
-        }}>✓ {t('common.save')}</Button>
-      </Modal>
-
-      <Modal open={!!expenseType} onClose={() => setExpenseType(null)} title={expenseType === 'owner_take' ? t('report.ownerTook') : t('report.addExpense')}>
-        <input className={`${inputClass} mb-3`} placeholder={expenseType === 'owner_take' ? t('report.ownerNote') : t('report.expenseNote')} value={note} onChange={(e) => setNote(e.target.value)} />
-        <AmountDisplay value={amount} />
-        <AmountPad value={amount} onChange={setAmount} />
-        <Button className="mt-3 w-full text-xl" disabled={!toCentavos(amount)} onClick={saveExpense}>✓ {t('common.save')}</Button>
-      </Modal>
     </Page>
   )
 }
 
+type Asking = Expense['type'] | 'opening' | 'counted'
+
+/** Cash in and out. For a single day (`day`), also the opening cash and the count at closing time. */
+function CashDrawer({ data, day }: { data: Awaited<ReturnType<typeof summarize>>; day?: string }) {
+  const { t } = useTranslation()
+  const toast = useToast()
+  const [asking, setAsking] = useState<Asking | null>(null)
+  const [amount, setAmount] = useState('')
+  const [note, setNote] = useState('')
+  const cashDay = useLiveQuery(() => (day ? db.cashDays.where('date').equals(day).first() : undefined), [day])
+  const [from, to] = [data.from, data.to]
+  const expenses = useLiveQuery(() => db.expenses.where('createdAt').between(from, to, true, false).reverse().sortBy('createdAt'), [from, to]) ?? []
+
+  // Saving only a closing count makes a row with no opening cash: that still counts as "not set".
+  const opening = cashDay && (cashDay.openingCash > 0 || cashDay.countedCash === undefined) ? cashDay.openingCash : undefined
+  const expected = (opening ?? 0) + data.byMethod.cash + data.collected - data.spent - data.stockBought - data.ownerTook
+  const counted = cashDay?.countedCash
+  const diff = (counted ?? 0) - expected
+
+  const ask = (a: Asking, value = '') => { setAmount(value); setNote(''); setAsking(a) }
+  const titles: Record<Asking, string> = { opening: t('report.openingCash'), counted: t('report.countDrawer'), expense: t('report.addExpense'), owner_take: t('report.ownerTook'), stock: t('report.boughtStock') }
+  const notes: Record<Expense['type'], string> = { expense: t('report.expenseNote'), owner_take: t('report.ownerNote'), stock: t('report.stockNote') }
+  const save = async () => {
+    const value = toCentavos(amount)
+    setAsking(null)
+    if (asking === 'opening' && day) {
+      const before = await setOpeningCash(day, value)
+      toast(t('report.openingSaved', { amount: peso(value) }), () => setOpeningCash(day, before))
+    } else if (asking === 'counted' && day) {
+      const before = await setCountedCash(day, value)
+      toast(t('report.countSaved', { amount: peso(value) }), () => setCountedCash(day, before))
+    } else if (asking && asking !== 'opening' && asking !== 'counted') {
+      const e = await addExpense(asking, value, note.trim())
+      toast(t('report.expenseSaved', { amount: peso(e.amount) }), () => db.expenses.delete(e.id))
+    }
+  }
+  const remove = async (e: Expense) => { await db.expenses.delete(e.id); toast(t('report.expenseRemoved'), () => db.expenses.put(e)) }
+
+  return (
+    <section className="rounded-2xl border border-line bg-surface p-4">
+      <h2 className="mb-3 text-xl font-bold">{t('report.cashDrawer')}</h2>
+      {day && (
+        <div className="mb-1 flex items-center justify-between gap-2 border-b border-line pb-2">
+          {opening === undefined ? (
+            <Button variant="secondary" className="w-full" onClick={() => ask('opening')}><Banknote className="size-5" aria-hidden /> {t('report.setOpening')}</Button>
+          ) : (
+            <>
+              <span className="text-lg">{t('report.openingCash')}</span>
+              <span className="flex items-center gap-2">
+                <span className="text-lg tabular-nums">{peso(opening)}</span>
+                <Button variant="ghost" className="!px-3" onClick={() => ask('opening', toPesoString(opening))}><PencilLine className="size-5" aria-hidden /> {t('report.changeOpening')}</Button>
+              </span>
+            </>
+          )}
+        </div>
+      )}
+      <Row label={t('report.cashSales')} value={data.byMethod.cash} />
+      <Row label={t('report.utangCollected')} value={data.collected} />
+      <Row label={t('report.expenses')} value={-data.spent} />
+      {data.stockBought > 0 && <Row label={t('report.boughtStock')} value={-data.stockBought} />}
+      <Row label={t('report.ownerTook')} value={-data.ownerTook} />
+      <div className="mt-2 flex justify-between gap-3 border-t border-line pt-2 text-xl font-bold">
+        <span>{opening === undefined ? t('report.expectedCash') : t('report.expectedInDrawer')}</span>
+        <span className="tabular-nums">{peso(expected)}</span>
+      </div>
+      {day && (counted === undefined ? (
+        <Button variant="secondary" className="mt-3 w-full" onClick={() => ask('counted')}><Check className="size-5" aria-hidden /> {t('report.countDrawer')}</Button>
+      ) : (
+        <div className="mt-3 flex items-center gap-2 rounded-xl bg-sunken p-3">
+          <div className="flex-1"><div className="font-bold">{t('report.counted', { amount: peso(counted) })}</div>
+            <Badge tone={diff === 0 ? 'good' : diff > 0 ? 'info' : 'bad'}>{diff === 0 ? t('report.exact') : diff > 0 ? t('report.overBy', { amount: peso(diff) }) : t('report.shortBy', { amount: peso(-diff) })}</Badge></div>
+          <Button variant="ghost" className="!px-3" onClick={() => ask('counted', toPesoString(counted))}><PencilLine className="size-5" aria-hidden /> {t('report.recount')}</Button>
+        </div>
+      ))}
+      <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <Button variant="secondary" className="!px-2" onClick={() => ask('expense')}><Minus className="size-5" aria-hidden /> {t('report.addExpense')}</Button>
+        <Button variant="secondary" className="!px-2" onClick={() => ask('stock')}><PackagePlus className="size-5" aria-hidden /> {t('report.boughtStock')}</Button>
+        <Button variant="secondary" className="!px-2" onClick={() => ask('owner_take')}><Home className="size-5" aria-hidden /> {t('report.ownerTook')}</Button>
+      </div>
+      {expenses.length > 0 && (
+        <ul className="mt-3 divide-y divide-line border-t border-line">
+          {expenses.map((e) => (
+            <li key={e.id} className="flex items-center gap-2 py-1">
+              <span className="min-w-0 flex-1"><span className="block truncate font-bold">{e.note || titles[e.type]}</span><span className="text-sm text-muted">{e.note && `${titles[e.type]}, `}{new Date(e.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span></span>
+              <span className="tabular-nums">{peso(e.amount)}</span>
+              <Button variant="ghost" className="!px-3" aria-label={t('report.removeExpense', { name: e.note || titles[e.type] })} onClick={() => remove(e)}><Trash2 className="size-5" aria-hidden /></Button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <Modal open={!!asking} onClose={() => setAsking(null)} title={asking ? titles[asking] : ''}>
+        {asking === 'opening' && <p className="mb-3 text-lg">{t('report.openingHint')}</p>}
+        {asking === 'counted' && <p className="mb-3 text-lg">{t('report.countHint')}</p>}
+        {asking === 'stock' && <p className="mb-3 text-lg">{t('report.stockHint')}</p>}
+        {asking && asking !== 'opening' && asking !== 'counted' && <input className={`${inputClass} mb-3`} placeholder={notes[asking]} aria-label={notes[asking]} value={note} onChange={(e) => setNote(e.target.value)} />}
+        <AmountDisplay value={amount} />
+        <AmountPad value={amount} onChange={setAmount} />
+        <Button className="mt-3 w-full text-xl" disabled={asking === 'counted' ? amount === '' : asking !== 'opening' && !toCentavos(amount)} onClick={save}><Check className="size-6" aria-hidden /> {t('common.save')}</Button>
+      </Modal>
+    </section>
+  )
+}
+
 function Row({ label, value }: { label: string; value: number }) {
-  return <div className="flex justify-between py-1 text-lg"><span>{label}</span><span className="tabular-nums">{value < 0 ? `− ${peso(-value)}` : peso(value)}</span></div>
+  return <div className="flex justify-between gap-3 py-1 text-lg"><span>{label}</span><span className="tabular-nums">{value < 0 ? `−${peso(-value)}` : peso(value)}</span></div>
 }

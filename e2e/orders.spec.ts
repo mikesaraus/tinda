@@ -60,7 +60,7 @@ test('closing an unpaid order has Undo', async ({ page }) => {
   await setSettings(page, { mode: 'expert' })
   await page.goto('#/sell')
   await tile(page, 'Halo-halo').click()
-  await page.getByRole('button', { name: /^🧺/ }).click()
+  await page.getByRole('button', { name: /^\d+ items?$/ }).click()
   await expect(page.getByRole('dialog', { name: 'Order 1' })).toBeVisible()
   await page.getByRole('button', { name: /Close order/ }).click()
   await expect(page.getByText('Order 1 closed')).toBeVisible()

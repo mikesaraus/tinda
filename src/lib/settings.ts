@@ -7,7 +7,19 @@ export interface Settings {
   gcashQr: string // data URL of the owner's GCash/Maya QR code
   gcashName: string
   textSize: TextSize
+  theme: Theme
+  lang: Lang
+  address: string // printed on receipts
+  phone: string
+  receiptNote: string // e.g. "Thank you, come again!"
+  paper: 58 | 80 // receipt paper width in mm
+  taxRate: number // percent of VAT included in prices, 0 = off
+  costing: 'latest' | 'average' // how Add stock updates a product's cost
+  coverDays: number // reorder enough stock to last this many days
 }
+
+export type Theme = 'light' | 'dark' | 'auto'
+export type Lang = 'en' | 'fil'
 
 /** How big text and buttons are. Everything is sized in rem, so this sets the base (root) font size. */
 export type TextSize = 'small' | 'medium' | 'large'
@@ -19,7 +31,22 @@ export function applyTextSize(size: TextSize) {
   document.documentElement.style.fontSize = `${TEXT_SIZE_PX[size] ?? TEXT_SIZE_PX.large}px`
 }
 
-export const DEFAULTS: Settings = { storeName: 'My Store', mode: 'simple', pin: '', gcashQr: '', gcashName: '', textSize: 'small' }
+const darkQuery = '(prefers-color-scheme: dark)'
+
+/** Light, dark, or whatever the device uses. The colors themselves are in index.css. */
+export function applyTheme(theme: Theme) {
+  const dark = theme === 'dark' || (theme === 'auto' && window.matchMedia(darkQuery).matches)
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0b1512' : '#0b3b28')
+}
+
+/** Follow the device when it switches between light and dark. */
+export const watchTheme = () => window.matchMedia(darkQuery).addEventListener('change', () => applyTheme(loadSettings().theme))
+
+export const DEFAULTS: Settings = {
+  storeName: 'My Store', mode: 'simple', pin: '', gcashQr: '', gcashName: '', textSize: 'small', theme: 'light', lang: 'en',
+  address: '', phone: '', receiptNote: '', paper: 58, taxRate: 0, costing: 'latest', coverDays: 14,
+}
 export const SETTINGS_KEY = 'settings'
 
 export function loadSettings(): Settings {
@@ -44,7 +71,12 @@ export interface SettingsCtx {
   unlocked: boolean
   unlock: (pin: string) => boolean
   lock: () => void
+  /** Who is selling now (undefined = the owner, or a store without staff). Saved on each sale. */
+  cashier?: Cashier
+  setCashier: (c: Cashier | undefined) => void
 }
+
+export interface Cashier { id: string; name: string }
 
 export const SettingsContext = createContext<SettingsCtx | null>(null)
 

@@ -103,7 +103,7 @@ test('tapping the quantity in the cart lets you type a bulk amount', async ({ pa
   await page.goto('#/sell')
   await page.getByRole('button', { name: /Candy/ }).first().click()
   await page.getByRole('button', { name: /Gum/ }).first().click()
-  await page.getByRole('button', { name: '🧺 2' }).click()
+  await page.getByRole('button', { name: '2 items' }).click()
 
   await page.getByRole('button', { name: 'Type how many Candy' }).click()
   await tapPad(page, '20')

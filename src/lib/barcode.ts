@@ -6,6 +6,12 @@ export function normalizeBarcode(raw: string) {
   return d.length === 12 ? `0${d}` : d
 }
 
+/**
+ * Digits further apart than this (ms, by the keys' own `timeStamp`) are not one scan. Generous on purpose: on a busy
+ * phone the keys arrive unevenly, and cutting a scan short would leave a wrong code that still looks like a barcode.
+ */
+export const SCAN_GAP = 300
+
 /** Retail barcodes are 8 (EAN-8), 12 (UPC-A), 13 (EAN-13) or 14 (case) digits. Short codes are allowed for store labels. */
 export const looksLikeBarcode = (raw: string) => /^\d{6,14}$/.test(raw.trim())
 

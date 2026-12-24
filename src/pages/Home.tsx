@@ -1,105 +1,121 @@
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useTranslation } from 'react-i18next'
+import { BarChart3, BookUser, Boxes, CalendarClock, ChevronRight, Lock, Package, PackagePlus, ReceiptText, Save, Settings as SettingsIcon, ShoppingCart, TriangleAlert, type LucideIcon } from 'lucide-react'
 import { db } from '../lib/db'
-import { peso, startOfDay } from '../lib/money'
-import { lastBackupAt } from '../lib/actions'
+import { peso } from '../lib/money'
+import { lastBackupAt } from '../lib/backup'
+import { buttonClass } from '../lib/buttonClass'
 import { useSettings } from '../lib/settings'
-import { profitSummary } from '../lib/profit'
 import { expiresSoon } from '../lib/expiry'
 import { isLow } from '../lib/stock'
+import { salesOverTime, summarize } from '../lib/summary'
+import { useToday } from '../lib/useToday'
+import { BarChart } from '../components/BarChart'
+import { Card, Notice, Page } from '../components/ui'
 
 const DAY = 86_400_000
 
-function Tile({ to, icon, label, color }: { to: string; icon: string; label: string; color: string }) {
+function Tile({ to, icon: Icon, label }: { to: string; icon: LucideIcon; label: string }) {
   return (
-    <Link to={to} className={`flex min-h-36 flex-col items-center justify-center gap-2 rounded-3xl p-4 text-center shadow-md active:scale-[0.98] ${color}`}>
-      <span className="text-6xl" aria-hidden>{icon}</span>
-      <span className="text-2xl font-extrabold">{label}</span>
+    <Link to={to} className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl border border-line bg-surface p-3 text-center text-lg font-bold leading-tight hover:border-brand active:bg-sunken">
+      <Icon className="size-8 text-brand-ink" strokeWidth={1.75} aria-hidden /> {label}
+    </Link>
+  )
+}
+
+function Alert({ to, icon, tone, children }: { to: string; icon: LucideIcon; tone: 'warn' | 'info' | 'good'; children: string }) {
+  return (
+    <Link to={to} className="block">
+      <Notice tone={tone} icon={icon} className="min-h-14 text-lg"><span className="flex items-center justify-between gap-2">{children}<ChevronRight className="size-6 shrink-0" aria-hidden /></span></Notice>
     </Link>
   )
 }
 
 export default function Home() {
   const { t } = useTranslation()
-  const { settings } = useSettings()
+  const { settings, advanced, unlocked } = useSettings()
+  const today = useToday()
 
   const stats = useLiveQuery(async () => {
-    const sales = await db.sales.where('createdAt').aboveOrEqual(startOfDay()).filter((s) => !s.voided).toArray()
-    const customers = await db.customers.filter((c) => !c.archived).toArray()
-    const products = await db.products.filter((p) => !p.archived).toArray()
+    const [day, customers, products] = await Promise.all([
+      summarize(today, Infinity),
+      db.customers.filter((c) => !c.archived).toArray(),
+      db.products.filter((p) => !p.archived).toArray(),
+    ])
     return {
-      sales: sales.reduce((s, x) => s + x.total, 0),
-      ...profitSummary(sales),
-      count: sales.length,
+      ...day,
       utang: customers.reduce((s, c) => s + Math.max(0, c.balance), 0),
       lowStock: products.filter(isLow).length,
       expiring: products.filter((p) => expiresSoon(p)).length,
       hasProducts: products.length > 0,
       needsBackup: products.length > 0 && Date.now() - lastBackupAt() > 7 * DAY,
     }
-  })
+  }, [today])
+  const from = today - 6 * DAY
+  const week = useLiveQuery(async () => (advanced && unlocked ? salesOverTime(await summarize(from, Infinity), from, Infinity) : []), [from, advanced, unlocked]) ?? []
 
   return (
-    <div className="mx-auto min-h-dvh max-w-3xl p-3 pb-10 lg:max-w-7xl">
-      <header className="mb-3 flex items-center gap-2">
-        <h1 className="flex-1 truncate text-3xl font-extrabold text-green-800">🏪 {settings.storeName}</h1>
-        <Link to="/settings" className="flex min-h-14 items-center rounded-2xl border-2 border-slate-300 bg-white px-4 font-bold">⚙️ {t('nav.settings')}</Link>
-      </header>
+    <Page title={settings.storeName} back={false} wide nav
+      right={<Link to="/settings" className={buttonClass('secondary', 'shrink-0 !px-4 lg:!hidden')}><SettingsIcon className="size-5" aria-hidden /> {t('nav.settings')}</Link>}>
+      <div className="grid gap-3 lg:grid-cols-3 lg:items-start lg:gap-5">
+        <div className="grid gap-3 lg:col-span-2 lg:gap-5">
+          <Card>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+              <div className="col-span-2 sm:col-span-1">
+                <div className="font-bold text-muted">{t('home.salesToday')}</div>
+                <div className="text-4xl font-bold text-brand-ink">{peso(stats?.total ?? 0)}</div>
+                <div className="text-muted">{t('home.transactions', { count: stats?.count ?? 0 })}</div>
+              </div>
+              <div>
+                <div className="font-bold text-muted">{t('home.profitToday')}</div>
+                {!unlocked ? (
+                  // Helpers can sell, but profit is for the owner.
+                  <Link to="/report" className="inline-flex min-h-14 items-center gap-1 font-bold text-muted underline"><Lock className="size-4" aria-hidden /> {t('home.ownerOnly')}</Link>
+                ) : stats && stats.count > 0 && !stats.known ? (
+                  <>
+                    <div className="text-3xl font-bold">—</div>
+                    <Link to="/products" className="flex min-h-14 items-center text-sm font-bold text-accent-ink underline">{t('home.noCostYet')}</Link>
+                  </>
+                ) : (
+                  <div className="text-3xl font-bold">{peso(stats?.profit ?? 0)}</div>
+                )}
+              </div>
+              <div>
+                <span className="block font-bold text-muted">{t('home.unpaidUtang')}</span>
+                <span className="text-3xl font-bold text-danger-ink">{peso(stats?.utang ?? 0)}</span>
+              </div>
+              {unlocked && stats?.known && stats.noCostSales > 0 && (
+                <Link to="/products" className="col-span-full flex min-h-14 items-center text-sm font-bold text-accent-ink underline">{t('home.noCostNote', { amount: peso(stats.noCostSales) })}</Link>
+              )}
+            </div>
+          </Card>
 
-      <section className="mb-4 grid grid-cols-2 gap-2 rounded-3xl bg-white p-4 shadow lg:grid-cols-3">
-        <div>
-          <div className="font-bold text-slate-600">{t('home.salesToday')}</div>
-          <div className="text-3xl font-extrabold tabular-nums text-green-700">{peso(stats?.sales ?? 0)}</div>
-          <div className="text-sm text-slate-600">{t('home.transactions', { count: stats?.count ?? 0 })}</div>
-        </div>
-        <div>
-          <div className="font-bold text-slate-600">{t('home.profitToday')}</div>
-          {stats && stats.count > 0 && !stats.known ? (
-            <>
-              <div className="text-3xl font-extrabold">—</div>
-              <Link to="/products" className="text-sm font-bold text-amber-800 underline">{t('home.noCostYet')}</Link>
-            </>
-          ) : (
-            <div className="text-3xl font-extrabold tabular-nums">{peso(stats?.profit ?? 0)}</div>
+          <Link to="/sell" className={buttonClass('primary', '!min-h-24 w-full !rounded-2xl !text-3xl')}><ShoppingCart className="size-9" aria-hidden /> {t('nav.sell')}</Link>
+
+          {week.length > 0 && week.some((d) => d.value > 0) && (
+            <Card title={t('home.week')}>
+              <BarChart title={t('home.week')} bars={week.map((d) => ({ value: d.value, label: new Date(d.at).toLocaleDateString(undefined, { weekday: 'short' }), long: new Date(d.at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) }))} />
+            </Card>
           )}
         </div>
-        {stats?.known && stats.noCostSales > 0 && (
-          <Link to="/products" className="col-span-2 text-sm font-bold text-amber-800 underline lg:order-last lg:col-span-3">{t('home.noCostNote', { amount: peso(stats.noCostSales) })}</Link>
-        )}
-        <div className="col-span-2 border-t pt-2 lg:col-span-1 lg:border-t-0 lg:pt-0">
-          <span className="font-bold text-slate-600">{t('home.unpaidUtang')}: </span>
-          <span className="text-2xl font-extrabold tabular-nums text-red-700">{peso(stats?.utang ?? 0)}</span>
+
+        <div className="grid gap-3">
+          {!!stats?.lowStock && <Alert to="/products?low=1" icon={TriangleAlert} tone="warn">{t('home.lowStock', { count: stats.lowStock })}</Alert>}
+          {!!stats?.expiring && <Alert to="/products?exp=1" icon={CalendarClock} tone="warn">{t('home.expiring', { count: stats.expiring })}</Alert>}
+          {stats?.needsBackup && <Alert to="/settings" icon={Save} tone="info">{t('home.backupReminder')}</Alert>}
+          {stats && !stats.hasProducts && <Alert to="/products" icon={PackagePlus} tone="good">{t('home.welcome')}</Alert>}
+          <div className="grid grid-cols-2 gap-3">
+            <Tile to="/utang" icon={BookUser} label={t('nav.utang')} />
+            <Tile to="/products" icon={Package} label={t('nav.products')} />
+            {advanced && <Tile to="/inventory" icon={Boxes} label={t('nav.inventory')} />}
+            {advanced && <Tile to="/sales" icon={ReceiptText} label={t('nav.sales')} />}
+            <Link to="/report" className="col-span-2 flex min-h-16 items-center justify-center gap-3 rounded-2xl border border-line bg-surface p-3 text-lg font-bold hover:border-brand active:bg-sunken">
+              <BarChart3 className="size-7 text-brand-ink" strokeWidth={1.75} aria-hidden /> {t('nav.report')}
+            </Link>
+          </div>
         </div>
-      </section>
-
-      {!!stats?.lowStock && (
-        <Link to="/products?low=1" className="mb-3 block rounded-2xl bg-amber-100 p-4 text-lg font-bold text-amber-900">
-          ⚠️ {t('home.lowStock', { count: stats.lowStock })} →
-        </Link>
-      )}
-      {!!stats?.expiring && (
-        <Link to="/products?exp=1" className="mb-3 block rounded-2xl bg-orange-100 p-4 text-lg font-bold text-orange-900">
-          ⏰ {t('home.expiring', { count: stats.expiring })} →
-        </Link>
-      )}
-      {stats?.needsBackup && (
-        <Link to="/settings" className="mb-3 block rounded-2xl bg-blue-100 p-4 text-lg font-bold text-blue-900">
-          💾 {t('home.backupReminder')} →
-        </Link>
-      )}
-      {stats && !stats.hasProducts && (
-        <Link to="/products/new" className="mb-3 block rounded-2xl bg-green-100 p-4 text-lg font-bold text-green-900">
-          👋 {t('home.welcome')} →
-        </Link>
-      )}
-
-      <nav className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Tile to="/sell" icon="🛒" label={t('nav.sell')} color="bg-green-700 text-white col-span-2 lg:col-span-1" />
-        <Tile to="/utang" icon="📒" label={t('nav.utang')} color="bg-amber-300 text-slate-900" />
-        <Tile to="/products" icon="📦" label={t('nav.products')} color="bg-sky-600 text-white" />
-        <Tile to="/report" icon="📊" label={t('nav.report')} color="bg-white text-slate-900 col-span-2 lg:col-span-1" />
-      </nav>
-    </div>
+      </div>
+    </Page>
   )
 }

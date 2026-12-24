@@ -1,7 +1,129 @@
 @import "tailwindcss";
 
-/* Large base size for older users. Settings > Screen size overrides it (applyTextSize in src/lib/settings.ts). */
+/*
+ * Design tokens. Components use these names (bg-surface, text-muted, border-line…), never raw palette
+ * colors, so light and dark mode and any rebrand are changed here only.
+ */
+:root {
+  color-scheme: light;
+  --canvas: #f0f4f1;
+  --surface: #ffffff;
+  --sunken: #e6ede8;
+  --line: #d2dcd6;
+  --line-strong: #93a59b;
+  --ink: #14231c;
+  --muted: #4b5f54;
+  --brand: #0f7a4d;
+  --brand-press: #0a5c39;
+  --brand-soft: #dcf1e5;
+  --brand-ink: #0a6540;
+  --rail: #0b3b28;
+  --rail-ink: #cfe3d8;
+  --accent: #f6b818;
+  --accent-press: #dfa206;
+  --accent-soft: #fdf0c9;
+  --accent-ink: #744d00;
+  --danger: #c22f2f;
+  --danger-press: #9f2323;
+  --danger-soft: #fce5e3;
+  --danger-ink: #a62323;
+  --info-soft: #dfecf8;
+  --info-ink: #1c568a;
+  --chart: #0f7a4d;
+  --paper-shadow: rgb(11 59 40 / 0.14);
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --canvas: #0f1714;
+  --surface: #19251f;
+  --sunken: #24332b;
+  --line: #32443b;
+  --line-strong: #61786c;
+  --ink: #ecf3ef;
+  --muted: #a8baaf;
+  --brand: #17804f;
+  --brand-press: #116540;
+  --brand-soft: #173c2b;
+  --brand-ink: #74d6a7;
+  --rail: #0a120f;
+  --rail-ink: #b4c8bd;
+  --accent: #f6b818;
+  --accent-press: #dfa206;
+  --accent-soft: #3e3212;
+  --accent-ink: #f8d272;
+  --danger: #c53a36;
+  --danger-press: #a22c29;
+  --danger-soft: #432120;
+  --danger-ink: #ffa19a;
+  --info-soft: #1b3247;
+  --info-ink: #a3cdf2;
+  --chart: #35a572;
+  --paper-shadow: rgb(0 0 0 / 0.4);
+}
+
+@theme inline {
+  --font-sans: 'Hanken Grotesk Variable', system-ui, sans-serif;
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-sunken: var(--sunken);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-brand: var(--brand);
+  --color-brand-press: var(--brand-press);
+  --color-brand-soft: var(--brand-soft);
+  --color-brand-ink: var(--brand-ink);
+  --color-rail: var(--rail);
+  --color-rail-ink: var(--rail-ink);
+  --color-accent: var(--accent);
+  --color-accent-press: var(--accent-press);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ink: var(--accent-ink);
+  --color-danger: var(--danger);
+  --color-danger-press: var(--danger-press);
+  --color-danger-soft: var(--danger-soft);
+  --color-danger-ink: var(--danger-ink);
+  --color-info-soft: var(--info-soft);
+  --color-info-ink: var(--info-ink);
+  --color-chart: var(--chart);
+}
+
+/* Settings > Screen size sets the base size before the first paint (applyTextSize in src/lib/settings.ts). */
 html { font-size: 20px; }
-body { @apply bg-slate-50 text-slate-900 antialiased; -webkit-tap-highlight-color: transparent; }
-button { cursor: pointer; touch-action: manipulation; }
+body { @apply bg-canvas font-sans text-ink antialiased; -webkit-tap-highlight-color: transparent; }
+button, summary, [role='button'] { cursor: pointer; touch-action: manipulation; }
+button:disabled { cursor: not-allowed; }
 input, select, textarea { font-size: 1rem; }
+input[type='checkbox'] { accent-color: var(--brand); }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+/* The cart is drawn as a paper receipt: a torn edge at the bottom. */
+.receipt-paper { filter: drop-shadow(0 2px 5px var(--paper-shadow)); }
+.receipt-paper::after {
+  --tooth: 0.75rem;
+  content: '';
+  display: block;
+  height: calc(var(--tooth) / 2);
+  margin-top: -1px;
+  background:
+    linear-gradient(to bottom right, var(--surface) 50%, transparent 51%) 0 0 / var(--tooth) 100%,
+    linear-gradient(to bottom left, var(--surface) 50%, transparent 51%) 0 0 / var(--tooth) 100%;
+}
+
+@keyframes sheet-in { from { transform: translateY(1.5rem); opacity: 0; } }
+@keyframes fade-in { from { opacity: 0; } }
+.sheet { animation: sheet-in 0.18s ease-out; }
+.backdrop { animation: fade-in 0.15s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* Printing a receipt prints only the receipt, on thermal roll or normal paper. */
+.print-only { display: none; }
+@media print {
+  @page { margin: 3mm; }
+  body { background: #fff; }
+  body.printing > :not(.print-only) { display: none !important; }
+  body.printing > .print-only { display: block; }
+}

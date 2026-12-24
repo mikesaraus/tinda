@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { looksLikeBarcode, normalizeBarcode } from '../lib/barcode'
 import { getDetector } from '../lib/scanner'
-import { Button, Modal, inputClass } from './ui'
+import { Check, TriangleAlert } from 'lucide-react'
+import { Button, Modal, Notice, inputClass } from './ui'
 
 /** Camera barcode scanner, with a box to type the number when the camera can't read it. Mount it only while open. */
 export function BarcodeScanner({ onCode, onClose }: { onCode: (code: string) => void; onClose: () => void }) {
@@ -59,7 +60,7 @@ export function BarcodeScanner({ onCode, onClose }: { onCode: (code: string) => 
   return (
     <Modal open onClose={onClose} title={t('scan.title')}>
       {status === 'failed' ? (
-        <p className="mb-3 rounded-xl bg-amber-100 p-3 text-lg font-bold">{t('scan.noCamera')}</p>
+        <Notice tone="warn" icon={TriangleAlert} className="mb-3">{t('scan.noCamera')}</Notice>
       ) : (
         <>
           <div className="relative mb-2 overflow-hidden rounded-2xl bg-black">
@@ -74,7 +75,7 @@ export function BarcodeScanner({ onCode, onClose }: { onCode: (code: string) => 
         <input className={`${inputClass} mb-2`} inputMode="numeric" value={typed} onChange={(e) => setTyped(e.target.value.replace(/\D/g, '').slice(0, 14))}
           onKeyDown={(e) => { if (e.key === 'Enter' && looksLikeBarcode(typed)) onCode(normalizeBarcode(typed)) }} />
       </label>
-      <Button className="w-full" disabled={!looksLikeBarcode(typed)} onClick={() => onCode(normalizeBarcode(typed))}>✓ {t('scan.add')}</Button>
+      <Button className="w-full" disabled={!looksLikeBarcode(typed)} onClick={() => onCode(normalizeBarcode(typed))}><Check className="size-5" aria-hidden /> {t('scan.add')}</Button>
     </Modal>
   )
 }

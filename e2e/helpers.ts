@@ -14,7 +14,7 @@ export { expect }
 
 /** Tap digits on the app's on-screen number pad. */
 export async function tapPad(page: Page, digits: string) {
-  for (const d of digits) await page.getByRole('button', { name: d, exact: true }).click()
+  for (const d of digits) await page.getByRole('button', { name: d === '⌫' ? 'Delete last digit' : d, exact: true }).click()
 }
 
 export async function addProduct(page: Page, p: { name: string; price: string; cost?: string; stock?: string; expiry?: string }) {
@@ -26,7 +26,13 @@ export async function addProduct(page: Page, p: { name: string; price: string; c
   if (p.stock) await page.getByLabel(/How many do you have now/).fill(p.stock)
   if (p.expiry) await page.getByLabel(/Expiry date \(soonest/).fill(p.expiry) // Advanced mode only
   await page.getByRole('button', { name: /Save/ }).click()
-  await expect(page.getByText(`Saved ${p.name}`)).toBeVisible()
+  await savedProduct(page, p.name)
+}
+
+/** Wait until a saved product form has gone back to the list, so the next page change isn't undone by it. */
+export async function savedProduct(page: Page, name: string) {
+  await expect(page.getByText(`Saved ${name}`)).toBeVisible()
+  await expect(page).toHaveURL(/#\/products$/)
 }
 
 /** Tap a product once per item in `times`, then pay exact cash. */
@@ -64,3 +70,14 @@ export const homeSummary = async (page: Page) => {
   await page.goto('#/')
   return page.locator('section').first()
 }
+
+/** Pay the current cart with exact cash. */
+export async function payExact(page: Page) {
+  await page.getByRole('button', { name: /^Pay ₱/ }).click()
+  await page.getByRole('button', { name: 'Exact' }).click()
+  await page.getByRole('button', { name: /Done/ }).click()
+  await expect(page.getByText(/Sale saved/)).toBeVisible()
+}
+
+/** A summary number in the report or inventory, by its label. */
+export const stat = (page: Page, label: string) => page.getByText(label, { exact: true }).first().locator('..')

@@ -8,7 +8,8 @@ export const peso = (c: Centavos) => (c % 100 === 0 ? whole : cents).format(c / 
 
 /** "12.50" -> 1250. Returns 0 for empty or invalid input. */
 export const toCentavos = (s: string | number) => {
-  const n = typeof s === 'number' ? s : parseFloat(s.replace(/[^0-9.]/g, ''))
+  // "1,250" is a thousand, but "12,50" (some keyboards and spreadsheets) is 12.50.
+  const n = typeof s === 'number' ? s : parseFloat(s.trim().replace(/^(\D*\d+),(\d{1,2})$/, '$1.$2').replace(/[^0-9.]/g, ''))
   return Number.isFinite(n) ? Math.round(n * 100) : 0
 }
 

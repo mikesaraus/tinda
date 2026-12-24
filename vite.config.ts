@@ -6,6 +6,7 @@ import { VitePWA } from 'vite-plugin-pwa'
 // base './' + HashRouter lets the build run from GitHub Pages, Cloudflare Pages, or any folder.
 export default defineConfig({
   base: './',
+  build: { cssTarget: 'chrome99' }, // older phones and tablets: write screen-size rules in a form they understand
   plugins: [
     react(),
     tailwindcss(),
@@ -16,8 +17,8 @@ export default defineConfig({
         name: 'Tindahan POS',
         short_name: 'Tindahan',
         description: 'Simple offline POS and inventory for small stores',
-        theme_color: '#15803d',
-        background_color: '#f8fafc',
+        theme_color: '#0b3b28',
+        background_color: '#f0f4f1',
         display: 'standalone',
         orientation: 'any',
         start_url: './',
@@ -31,7 +32,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
+        globPatterns: ['**/*.{js,css,html,svg,png,ico,woff2}'],
         // The barcode reader for phones without a built-in one (~0.9 MB) is cached the first time it is used,
         // not downloaded by every phone up front.
         runtimeCaching: [{ urlPattern: /\.wasm$/, handler: 'CacheFirst', options: { cacheName: 'barcode-reader', expiration: { maxEntries: 2 } } }],

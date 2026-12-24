@@ -65,7 +65,7 @@ test('starter products come with barcodes where known, also for ones you already
     await page.keyboard.press('Enter')
   }
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await page.getByRole('button', { name: /^🧺/ }).click()
+  await page.getByRole('button', { name: /^\d+ items?$/ }).click()
   const cart = page.getByRole('dialog', { name: 'Items' })
   await expect(cart).toContainText('Lucky Me! Pancit Canton Original 60g')
   await expect(cart).toContainText('Milo Sachet 24g')

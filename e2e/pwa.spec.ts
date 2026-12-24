@@ -21,6 +21,6 @@ test('the app still opens offline after the first visit', async ({ page, context
   await page.reload() // let the service worker take control
   await context.setOffline(true)
   await page.reload()
-  await expect(page.getByRole('link', { name: /Sell/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /Sell/ }).first()).toBeVisible()
   await context.setOffline(false)
 })

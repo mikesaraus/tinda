@@ -3,7 +3,7 @@ import { test, expect, addProduct, homeSummary, setPin, tapPad } from './helpers
 async function customerWithUtang(page: import('@playwright/test').Page, name: string, amount: string) {
   await page.goto('#/utang')
   await page.getByRole('button', { name: /Customer/ }).click()
-  await page.getByLabel('Name').fill(name)
+  await page.getByLabel('Name', { exact: true }).fill(name)
   await page.getByRole('button', { name: /Save/ }).click()
   await page.getByRole('link', { name: new RegExp(name) }).click()
   await page.getByRole('button', { name: /Add utang/ }).click()
@@ -16,7 +16,7 @@ test('edit a customer, remove them (hidden from totals), then restore', async ({
   await customerWithUtang(page, 'Aling Nena', '50')
 
   await page.getByRole('button', { name: /Edit/ }).click()
-  await page.getByLabel('Name').fill('Aling Nena Cruz')
+  await page.getByLabel('Name', { exact: true }).fill('Aling Nena Cruz')
   await page.getByLabel(/Phone/).fill('09171234567')
   await page.getByRole('button', { name: /Save/ }).click()
   await expect(page.getByRole('heading', { name: 'Aling Nena Cruz' })).toBeVisible()
@@ -28,7 +28,7 @@ test('edit a customer, remove them (hidden from totals), then restore', async ({
   await expect(page).toHaveURL(/#\/utang$/)
   await expect(page.getByText('Removed Aling Nena Cruz')).toBeVisible()
   await expect(page.getByRole('link', { name: /Aling Nena/ })).toHaveCount(0)
-  await expect(await homeSummary(page)).toContainText(/Unpaid utang:\s*₱0/)
+  await expect(await homeSummary(page)).toContainText(/Unpaid utang\s*₱0/)
 
   await page.goto('#/utang')
   await page.getByRole('button', { name: /Removed \(1\)/ }).click()

@@ -17,8 +17,8 @@ test('products CSV has one number per column', async ({ page }) => {
   const text = await readFile((await download.path())!, 'utf8')
   expect(text.charCodeAt(0)).toBe(0xfeff) // BOM so Excel reads UTF-8
   const [header, row] = text.slice(1).split('\n')
-  expect(header).toBe('"Name","Category","Stock","Unit","Price","Cost","Barcode","Expiry"')
-  expect(row).toBe('"Café Puro 17g","","12","piece","4.7","4","",""')
+  expect(header).toBe('"Name","Category","Stock","Unit","Price","Cost","Barcode","SKU","Low stock at","Expiry"')
+  expect(row).toBe('"Café Puro 17g","","12","piece","4.7","4","","","5",""')
 })
 
 test('the PIN pad does not move when the first digit is typed', async ({ page }) => {
@@ -35,7 +35,7 @@ test('a new install starts at Smaller and Simple; screen size is remembered', as
   await page.goto('#/settings')
   expect(await rootPx()).toBe('16px') // Smaller is the default on a new install
   await expect(page.getByRole('button', { name: /Smaller/ })).toHaveAttribute('aria-pressed', 'true')
-  await expect(page.getByRole('button', { name: /● Simple/ })).toBeVisible() // and Simple mode
+  await expect(page.getByRole('button', { name: /^Simple/ })).toHaveAttribute('aria-pressed', 'true') // and Simple mode
   await page.getByRole('button', { name: /Larger/ }).click()
   expect(await rootPx()).toBe('20px')
   await page.getByRole('button', { name: /Smaller/ }).click()

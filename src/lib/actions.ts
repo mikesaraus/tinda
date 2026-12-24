@@ -1,7 +1,12 @@
-import { db, uid, now, ALL_TABLES, type CartLine, type Centavos, type Customer, type OpenOrder, type Expense, type PaymentMethod, type Product, type ProductUnit, type Sale, type SaleItem } from './db'
+import { db, uid, now, type CartLine, type Centavos, type Customer, type Discount, type Expense, type OpenOrder, type PaymentMethod, type PaymentPart, type Product, type ProductUnit, type Refund, type RefundItem, type Sale, type SaleItem, type Staff } from './db'
 import { itemsProfit } from './profit'
-import { soonest } from './expiry'
 import { normalizeBarcode } from './barcode'
+import { cartTotal, discountAmount, includedTax, lineTotal, saleParts } from './order'
+import { roundQty } from './qty'
+import { reverseMoves } from './inventory'
+
+/** Reverses what an action did. Every action that offers an Undo toast returns one. */
+export type Undo = () => Promise<void>
 
 /* ---------------- Products ---------------- */
 
@@ -115,74 +120,72 @@ export async function removeStarterProducts(ids: string[]) {
   })
 }
 
-/**
- * Add stock. qty is in `unit`; costPerUnit (optional) is what was paid per `unit`.
- * expiry (optional, 'YYYY-MM-DD') is this batch's date: the product keeps the soonest date still on
- * the shelf, or takes the new date if the shelf was empty.
- */
-export async function restock(productId: string, qty: number, unit: ProductUnit, costPerUnit?: Centavos, expiry?: string) {
-  const base = qty * unit.factor
-  await db.transaction('rw', db.products, db.stockMoves, async () => {
-    const p = await db.products.get(productId)
-    if (!p) return
-    const unitCost = costPerUnit ? Math.round(costPerUnit / unit.factor) : undefined
-    await db.products.update(productId, {
-      stock: p.stock + base,
-      cost: unitCost ?? p.cost,
-      expiry: expiry ? (p.stock > 0 ? soonest(p.expiry, expiry) : expiry) : p.expiry,
-      notStocked: undefined,
-      updatedAt: now(),
-    })
-    await db.stockMoves.add({ id: uid(), productId, type: 'restock', qty: base, unitCost, createdAt: now(), updatedAt: now() })
-  })
-}
-
-/** Set stock to an exact counted amount (base units). */
-export async function setStockCount(productId: string, counted: number, note = 'Count') {
-  await db.transaction('rw', db.products, db.stockMoves, async () => {
-    const p = await db.products.get(productId)
-    if (!p) return
-    const diff = counted - p.stock
-    if (diff === 0 && !p.notStocked) return
-    await db.products.update(productId, { stock: counted, notStocked: undefined, updatedAt: now() })
-    if (diff) await db.stockMoves.add({ id: uid(), productId, type: 'adjust', qty: diff, note, createdAt: now(), updatedAt: now() })
-  })
-}
-
 /* ---------------- Sales ---------------- */
 
 export interface CompleteSaleInput {
   items: SaleItem[]
   payment: PaymentMethod
+  parts?: PaymentPart[] // when split between methods
   cashReceived?: Centavos
   customerId?: string
+  discount?: Discount
+  taxRate?: number // percent, VAT already included in the prices
+  staff?: Pick<Staff, 'id' | 'name'>
 }
 
-export const cartTotal = (items: SaleItem[]) => items.reduce((s, i) => s + i.price * i.qty, 0)
+/** Receipt numbers go up by one per sale, cancelled sales included. */
+async function nextReceiptNo() {
+  const last = await db.sales.orderBy('createdAt').last()
+  return (last?.no ?? (await db.sales.count())) + 1
+}
+
+/** Move stock for sold items: -1 when sold, +1 when put back. */
+async function moveSoldStock(items: SaleItem[], direction: 1 | -1, type: 'sale' | 'void' | 'return', refId: string) {
+  const t = now()
+  for (const item of items) {
+    if (!item.productId) continue
+    const p = await db.products.get(item.productId)
+    if (!p) continue
+    const base = roundQty(direction * item.qty * item.factor)
+    const stock = roundQty(p.stock + base)
+    // A cancelled sale of a product that was never stocked leaves it "not stocked yet" again, not "out".
+    const notStocked = type === 'void' && stock === 0 && (await db.stockMoves.where('productId').equals(p.id).filter((m) => m.refId === refId && !!m.first).count()) > 0
+    await db.products.update(p.id, { stock, notStocked: notStocked || undefined, updatedAt: t })
+    await db.stockMoves.add({ id: uid(), productId: p.id, type, qty: base, refId, ...(type === 'sale' && p.notStocked ? { first: true } : {}), createdAt: t, updatedAt: t })
+  }
+}
+
+const SALE_TABLES = [db.sales, db.products, db.stockMoves, db.customers, db.utang]
 
 export async function completeSale(input: CompleteSaleInput): Promise<Sale> {
   const t = now()
-  const total = cartTotal(input.items)
-  const profit = itemsProfit(input.items)
+  const subtotal = cartTotal(input.items)
+  const discount = discountAmount(subtotal, input.discount)
+  const total = subtotal - discount
+  const parts = input.parts?.filter((p) => p.amount > 0)
+  if (parts && parts.reduce((s, p) => s + p.amount, 0) !== total) throw new Error('Payments do not add up to the total')
   const sale: Sale = {
-    id: uid(), items: input.items, total, profit, payment: input.payment,
+    id: uid(), items: input.items, total,
+    ...(discount ? { discount, discountLabel: input.discount?.label } : {}),
+    ...(input.taxRate ? { taxRate: input.taxRate, tax: includedTax(total, input.taxRate) } : {}),
+    ...(input.staff ? { staffId: input.staff.id, staffName: input.staff.name } : {}),
+    ...(parts && parts.length > 1 ? { parts } : {}),
+    profit: itemsProfit(input.items, discount), payment: parts?.length === 1 ? parts[0].method : input.payment,
     cashReceived: input.cashReceived, customerId: input.customerId, voided: false, createdAt: t, updatedAt: t,
   }
-  await db.transaction('rw', [db.sales, db.products, db.stockMoves, db.customers, db.utang], async () => {
+  await db.transaction('rw', SALE_TABLES, async () => {
+    sale.no = await nextReceiptNo()
     await db.sales.add(sale)
-    for (const item of input.items) {
-      if (!item.productId) continue
-      const p = await db.products.get(item.productId)
-      if (!p) continue
-      const base = item.qty * item.factor
-      await db.products.update(p.id, { stock: p.stock - base, notStocked: undefined, updatedAt: t })
-      await db.stockMoves.add({ id: uid(), productId: p.id, type: 'sale', qty: -base, refId: sale.id, createdAt: t, updatedAt: t })
-    }
-    if (input.payment === 'utang' && input.customerId) {
-      await chargeUtang(input.customerId, total, sale.id)
-    }
+    await moveSoldStock(sale.items, -1, 'sale', sale.id)
+    await chargeSale(sale)
   })
   return sale
+}
+
+/** Put the utang part of a sale on the customer's balance. */
+async function chargeSale(sale: Sale) {
+  const owed = saleParts(sale).find((p) => p.method === 'utang')?.amount
+  if (owed && sale.customerId) await chargeUtang(sale.customerId, owed, sale.id)
 }
 
 /* ---------------- Open orders (unpaid carts) ---------------- */
@@ -203,7 +206,12 @@ export async function editOrder(id: string, change: (items: CartLine[]) => CartL
   await db.transaction('rw', db.openOrders, async () => {
     const t = now()
     const order = await db.openOrders.get(id)
-    if (order) return void (await db.openOrders.update(id, { items: change(order.items), updatedAt: t }))
+    if (order) {
+      const items = change(order.items)
+      // An emptied cart is reused for the next customer, who must not get this one's discount.
+      await db.openOrders.update(id, { items, ...(items.length ? {} : { discount: undefined }), updatedAt: t })
+      return
+    }
     const items = change([])
     if (items.length) await db.openOrders.add({ id, label: await nextOrderLabel(label), items, createdAt: t, updatedAt: t })
   })
@@ -229,45 +237,102 @@ export async function closeOrder(id: string): Promise<OpenOrder | undefined> {
   })
 }
 
+/** Set or remove (undefined) the discount on an open order. */
+export async function setOrderDiscount(id: string, discount: Discount | undefined) {
+  await db.openOrders.update(id, { discount, updatedAt: now() })
+}
+
 export async function restoreOrder(order: OpenOrder) {
   await db.openOrders.put({ ...order, updatedAt: now() })
 }
 
 /** Pay an open order: save the sale and close the order, together. */
-export async function payOrder(orderId: string, input: Omit<CompleteSaleInput, 'items'>) {
-  return db.transaction('rw', [db.openOrders, db.sales, db.products, db.stockMoves, db.customers, db.utang], async () => {
+export async function payOrder(orderId: string, input: Omit<CompleteSaleInput, 'items' | 'discount'>) {
+  return db.transaction('rw', [db.openOrders, ...SALE_TABLES], async () => {
     const order = await db.openOrders.get(orderId)
     if (!order?.items.length) throw new Error('Nothing to pay')
-    const sale = await completeSale({ ...input, items: order.items.map(({ key: _k, ...item }) => item) })
+    const sale = await completeSale({ ...input, discount: order.discount, items: order.items.map(({ key: _k, ...item }) => item) })
     await db.openOrders.delete(orderId)
     return { sale, order }
   })
 }
 
-/** Undo a sale: put stock back and remove the utang charge. */
-export async function voidSale(saleId: string) {
-  await db.transaction('rw', [db.sales, db.products, db.stockMoves, db.customers, db.utang], async () => {
+/**
+ * Cancel a sale: put stock back and remove the utang charge. A sale with returned items can't be cancelled
+ * (its stock and money were already partly given back). Returns true if it was cancelled.
+ */
+export async function voidSale(saleId: string): Promise<boolean> {
+  return db.transaction('rw', [...SALE_TABLES, db.refunds], async () => {
     const sale = await db.sales.get(saleId)
-    if (!sale || sale.voided) return
-    const t = now()
-    await db.sales.update(saleId, { voided: true, updatedAt: t })
-    for (const item of sale.items) {
-      if (!item.productId) continue
-      const p = await db.products.get(item.productId)
-      if (!p) continue
-      const base = item.qty * item.factor
-      await db.products.update(p.id, { stock: p.stock + base, updatedAt: t })
-      await db.stockMoves.add({ id: uid(), productId: p.id, type: 'void', qty: base, refId: saleId, createdAt: t, updatedAt: t })
+    if (!sale || sale.voided || (await db.refunds.where('saleId').equals(saleId).count())) return false
+    await db.sales.update(saleId, { voided: true, updatedAt: now() })
+    await moveSoldStock(sale.items, 1, 'void', saleId)
+    if (sale.customerId) {
+      const entry = await db.utang.where('customerId').equals(sale.customerId).filter((e) => e.saleId === saleId && e.type === 'charge').first()
+      if (entry) await deleteUtangEntry(entry.id)
     }
-    if (sale.payment === 'utang' && sale.customerId) {
-      const entry = await db.utang.where('customerId').equals(sale.customerId).filter((e) => e.saleId === saleId).first()
-      if (entry) {
-        await db.utang.delete(entry.id)
-        const c = await db.customers.get(sale.customerId)
-        if (c) await db.customers.update(c.id, { balance: c.balance - entry.amount, updatedAt: t })
-      }
-    }
+    return true
   })
+}
+
+/** Undo voidSale. */
+export async function unvoidSale(saleId: string) {
+  await db.transaction('rw', SALE_TABLES, async () => {
+    const sale = await db.sales.get(saleId)
+    if (!sale?.voided) return
+    await db.sales.update(saleId, { voided: false, updatedAt: now() })
+    await moveSoldStock(sale.items, -1, 'sale', saleId)
+    await chargeSale(sale)
+  })
+}
+
+/* ---------------- Returns ---------------- */
+
+/** How many of each sale line can still be returned. */
+export const returnable = (sale: Sale, refunds: Refund[]) =>
+  sale.items.map((item, line) => roundQty(item.qty - refunds.flatMap((r) => r.items).filter((i) => i.line === line).reduce((s, i) => s + i.qty, 0)))
+
+/** What to give back for these quantities (by sale line), with the sale's discount taken off. Returning everything gives back exactly what was paid. */
+export function refundQuote(sale: Sale, refunds: Refund[], qtys: number[]): { items: RefundItem[]; amount: Centavos } {
+  const left = returnable(sale, refunds)
+  const items: RefundItem[] = sale.items.flatMap((item, line) => {
+    const qty = Math.min(qtys[line] ?? 0, left[line])
+    return qty > 0 ? [{ ...item, line, qty, amount: Math.round((lineTotal(item) * qty) / item.qty) }] : []
+  })
+  const remaining = sale.total - refunds.reduce((s, r) => s + r.amount, 0)
+  const subtotal = cartTotal(sale.items)
+  const everything = left.every((n, line) => n <= (qtys[line] ?? 0))
+  const share = subtotal > 0 ? Math.round((cartTotal(items) * sale.total) / subtotal) : 0
+  return { items, amount: everything ? remaining : Math.min(remaining, share) }
+}
+
+/** Take items back from a customer. `restocked` false = damaged, so not put back on the shelf. */
+export async function refundSale(saleId: string, qtys: number[], method: PaymentMethod, restocked: boolean, staffName?: string): Promise<{ refund: Refund; undo: Undo }> {
+  const tables = [...SALE_TABLES, db.refunds]
+  const refund = await db.transaction('rw', tables, async () => {
+    const sale = await db.sales.get(saleId)
+    if (!sale || sale.voided) throw new Error('Sale not found')
+    const { items, amount } = refundQuote(sale, await db.refunds.where('saleId').equals(saleId).toArray(), qtys)
+    if (!items.length) throw new Error('Nothing to return')
+    const t = now()
+    const row: Refund = { id: uid(), saleId, items, amount, method, restocked, staffName, createdAt: t, updatedAt: t }
+    await db.refunds.add(row)
+    if (restocked) await moveSoldStock(items, 1, 'return', row.id)
+    const customer = method === 'utang' && sale.customerId ? await db.customers.get(sale.customerId) : undefined
+    if (customer) {
+      await db.utang.add({ id: uid(), customerId: customer.id, type: 'return', amount, saleId, refundId: row.id, createdAt: t, updatedAt: t })
+      await db.customers.update(customer.id, { balance: customer.balance - amount, updatedAt: t })
+    }
+    return row
+  })
+  const undo = () => db.transaction('rw', tables, async () => {
+    if (!(await db.refunds.get(refund.id))) return
+    await db.refunds.delete(refund.id)
+    await reverseMoves((await db.stockMoves.where('createdAt').aboveOrEqual(refund.createdAt).filter((m) => m.refId === refund.id).toArray()).map((m) => m.id))
+    const entry = await db.utang.where('createdAt').aboveOrEqual(refund.createdAt).filter((e) => e.refundId === refund.id).first()
+    if (entry) await deleteUtangEntry(entry.id)
+  })
+  return { refund, undo }
 }
 
 /* ---------------- Utang (credit) ---------------- */
@@ -338,6 +403,19 @@ export async function addExpense(type: Expense['type'], amount: Centavos, note: 
   return e
 }
 
+/* ---------------- Staff ---------------- */
+
+export async function saveStaff(row: { id?: string; name: string; pin: string }) {
+  const t = now()
+  const patch = { name: row.name.trim(), pin: row.pin, updatedAt: t }
+  if (row.id) await db.staff.update(row.id, patch)
+  else await db.staff.add({ id: uid(), ...patch, createdAt: t })
+}
+
+export async function archiveStaff(id: string, archived = true) {
+  await db.staff.update(id, { archived, updatedAt: now() })
+}
+
 /* ---------------- Cash drawer ---------------- */
 
 /** Set the opening cash for a day ('YYYY-MM-DD'). Returns the previous amount (undefined if none), for Undo. */
@@ -356,85 +434,13 @@ export async function setOpeningCash(date: string, amount: Centavos | undefined)
   })
 }
 
-/* ---------------- Backup ---------------- */
-
-const BACKUP_KEY = 'lastBackupAt'
-
-export const lastBackupAt = () => Number(localStorage.getItem(BACKUP_KEY) || 0)
-
-function download(filename: string, content: string, type: string) {
-  const blob = new Blob([content], { type })
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = filename
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
-}
-
-const stamp = () => new Date().toISOString().slice(0, 10)
-
-export async function exportBackup() {
-  const data: Record<string, unknown[]> = {}
-  for (const name of ALL_TABLES) data[name] = await db.table(name).toArray()
-  download(`tindahan-backup-${stamp()}.json`, JSON.stringify({ app: 'tindahan-pos', version: 1, exportedAt: now(), data }), 'application/json')
-  localStorage.setItem(BACKUP_KEY, String(now()))
-}
-
-/** Replaces ALL data with the backup file's contents. */
-export async function importBackup(file: File) {
-  const json = JSON.parse(await file.text())
-  if (json?.app !== 'tindahan-pos' || !json.data) throw new Error('Not a Tindahan backup file')
-  await db.transaction('rw', ALL_TABLES.map((n) => db.table(n)), async () => {
-    for (const name of ALL_TABLES) {
-      await db.table(name).clear()
-      if (Array.isArray(json.data[name])) await db.table(name).bulkAdd(json.data[name])
-    }
+/** Save what was counted in the drawer at the end of the day. Returns the previous count, for Undo. */
+export async function setCountedCash(date: string, amount: Centavos | undefined): Promise<Centavos | undefined> {
+  return db.transaction('rw', db.cashDays, async () => {
+    const existing = await db.cashDays.where('date').equals(date).first()
+    const t = now()
+    if (existing) await db.cashDays.update(existing.id, { countedCash: amount, updatedAt: t })
+    else if (amount !== undefined) await db.cashDays.add({ id: uid(), date, openingCash: 0, countedCash: amount, createdAt: t, updatedAt: t })
+    return existing?.countedCash
   })
-}
-
-// Byte-order mark: tells Excel the file is UTF-8, so accented letters and the peso sign show correctly.
-const BOM = '\uFEFF'
-
-const csvCell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
-
-export async function exportSalesCsv() {
-  const sales = await db.sales.orderBy('createdAt').toArray()
-  const rows = [['Date', 'Item', 'Unit', 'Qty', 'Price', 'Line total', 'Payment', 'Voided']]
-  for (const s of sales) {
-    for (const i of s.items) {
-      rows.push([new Date(s.createdAt).toLocaleString(), i.name, i.unitName, String(i.qty), String(i.price / 100), String((i.price * i.qty) / 100), s.payment, s.voided ? 'yes' : ''])
-    }
-  }
-  download(`tindahan-sales-${stamp()}.csv`, BOM + rows.map((r) => r.map(csvCell).join(',')).join('\n'), 'text/csv')
-}
-
-/** Plain numbers (no peso sign), so spreadsheets can add them up. */
-const pesoCell = (c: number) => String(c / 100)
-
-/** ="4800016052132" keeps every digit as text in Excel and Sheets (a bare number shows as 4.8E+12). */
-const barcodeCell = (u: ProductUnit) => (u.barcodes?.length ? `="${u.barcodes.join(' ')}"` : '')
-
-/** One row per product, every number in its own column. Bigger units get "Unit 2 / Unit 2 size / Unit 2 price" columns. */
-export function productsCsv(products: Product[]) {
-  const sorted = [...products].sort((x, y) => x.name.localeCompare(y.name))
-  const extra = Math.max(0, ...sorted.map((p) => p.units.length - 1))
-  const header = ['Name', 'Category', 'Stock', 'Unit', 'Price', 'Cost', 'Barcode']
-  for (let i = 2; i <= extra + 1; i++) header.push(`Unit ${i}`, `Unit ${i} size`, `Unit ${i} price`, `Unit ${i} barcode`)
-  header.push('Expiry')
-  const rows = [header]
-  for (const p of sorted) {
-    const row = [p.name, p.category, String(p.stock), p.baseUnit, pesoCell(p.units[0].price), p.cost ? pesoCell(p.cost) : '', barcodeCell(p.units[0])]
-    for (let i = 1; i <= extra; i++) {
-      const u = p.units[i]
-      row.push(u?.name ?? '', u ? String(u.factor) : '', u ? pesoCell(u.price) : '', u ? barcodeCell(u) : '')
-    }
-    row.push(p.expiry ?? '')
-    rows.push(row)
-  }
-  return rows.map((r) => r.map(csvCell).join(',')).join('\n')
-}
-
-export async function exportProductsCsv() {
-  const products = await db.products.filter((p) => !p.archived).toArray()
-  download(`tindahan-products-${stamp()}.csv`, BOM + productsCsv(products), 'text/csv')
 }
